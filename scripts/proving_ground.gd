@@ -84,8 +84,10 @@ func free_lanes() -> int:
 	return n
 
 
-func submit(team: int, slot: int, genome: Genome, clean: bool = false) -> void:
-	queue.append({"team": team, "slot": slot, "genome": genome, "clean": clean})
+func submit(team: int, slot: int, genome: Genome, clean: bool = false,
+		mirrored: bool = false) -> void:
+	queue.append({"team": team, "slot": slot, "genome": genome, "clean": clean,
+		"mirrored": mirrored})
 
 
 func pending() -> int:
@@ -151,12 +153,29 @@ func _physics_process(delta: float) -> void:
 			_finish(i, run, false)
 
 
+## Where a run begins. A mirrored run starts at the far end and drives the other
+## way, so that the same design can be measured as a right-hand machine.
+func _lane_start_x(mirrored: bool) -> float:
+	return (LANE_LENGTH - 800.0) if mirrored else 0.0
+
+
+## Place something a given distance *in front of* the start, in whichever
+## direction this run is travelling.
+##
+## The targets used to sit at fixed absolute x while only the creature's start
+## was mirrored, so a mirrored run met its target after 4400 px instead of 1200
+## — a different course entirely. Every mirrored measurement, including the
+## handedness test built on top of them, was comparing two unlike things.
+func _ahead(distance: float, mirrored: bool) -> float:
+	return _lane_start_x(mirrored) + (-distance if mirrored else distance)
+
+
 ## A breakable target partway down each lane. Without something to hit, the lab
 ## can only ever measure locomotion, and any niche built around attacking is
 ## invisible to the search. Because it is destructible rather than solid, it
 ## also stops being a wall: a strong attacker smashes through and keeps going, a
 ## flyer goes over, and a weakling is simply stopped by it.
-func _spawn_target(i: int) -> Tower:
+func _spawn_target(i: int, mirrored: bool) -> Tower:
 	var t := Tower.new()
 	t.lab = true
 	t.team = 1
@@ -169,7 +188,7 @@ func _spawn_target(i: int) -> Tower:
 	t.hp = GameConst.LAB_TARGET_HP
 	t.max_hp = GameConst.LAB_TARGET_HP
 	var o := lane_origin(i) - global_position
-	t.position = Vector2(GameConst.LAB_TARGET_X, o.y + 40.0 - 65.0)
+	t.position = Vector2(_ahead(GameConst.LAB_TARGET_X, mirrored), o.y + 40.0 - 65.0)
 	var col := CollisionShape2D.new()
 	var r := RectangleShape2D.new()
 	r.size = t.body_size
@@ -181,7 +200,7 @@ func _spawn_target(i: int) -> Tower:
 ## A target that hovers out of reach of anything on wheels. The only ways to
 ## touch it are height, reach, or a shot — which is exactly what makes anti-air
 ## a distinct strategy rather than a stat.
-func _spawn_air_target(i: int) -> Tower:
+func _spawn_air_target(i: int, mirrored: bool) -> Tower:
 	var t := Tower.new()
 	t.lab = true
 	t.team = 1
@@ -190,7 +209,7 @@ func _spawn_air_target(i: int) -> Tower:
 	t.hp = GameConst.LAB_TARGET_HP
 	t.max_hp = GameConst.LAB_TARGET_HP
 	var o := lane_origin(i) - global_position
-	t.position = Vector2(GameConst.LAB_AIR_X, o.y + GameConst.LAB_AIR_Y)
+	t.position = Vector2(_ahead(GameConst.LAB_AIR_X, mirrored), o.y + GameConst.LAB_AIR_Y)
 	var col := CollisionShape2D.new()
 	var r := RectangleShape2D.new()
 	r.size = t.body_size
@@ -204,13 +223,18 @@ func _start(i: int, job: Dictionary) -> void:
 	c.lab = true
 	c.slot = job["slot"]
 	add_child(c)
+	# A mirrored run builds the machine as the right-hand side and starts it at
+	# the far end, so it travels the other way. Same design, same lane, opposite
+	# handedness — which is what a symmetric field has to deliver.
+	var mirror: bool = job.get("mirrored", false)
 	var origin := lane_origin(i) - position
-	c.build(job["genome"], 0, origin, self, origin.y + 40.0)
+	origin.x = _lane_start_x(mirror)
+	c.build(job["genome"], 1 if mirror else 0, origin, self, origin.y + 40.0)
 	lanes[i] = {
 		"creature": c, "genome": job["genome"], "slot": job["slot"],
 		"team": job["team"], "t": 0.0,
-		"target": (null if job.get("clean", false) else _spawn_target(i)),
-		"air": (null if job.get("clean", false) else _spawn_air_target(i)),
+		"target": (null if job.get("clean", false) else _spawn_target(i, mirror)),
+		"air": (null if job.get("clean", false) else _spawn_air_target(i, mirror)),
 		"parts_total": (job["genome"] as Genome).parts.size(),
 	}
 

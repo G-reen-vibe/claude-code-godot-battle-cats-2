@@ -45,7 +45,8 @@ var is_projectile_tether: bool = false
 var life: float = 0.0                # projectiles only
 
 var alive: bool = true
-var _cooldowns: Dictionary = {}      # instance_id -> seconds left
+var _cd_id: PackedInt64Array = PackedInt64Array()    # who we recently hit
+var _cd_t: PackedFloat32Array = PackedFloat32Array()  # ...and for how much longer
 
 
 func setup(gene: Dictionary, p_team: int, owner_creature: Node, in_lab: bool = false) -> void:
@@ -201,13 +202,13 @@ func _integrate_forces(state: PhysicsDirectBodyState2D) -> void:
 	if not alive:
 		return
 	var dt: float = state.step
-	if not _cooldowns.is_empty():
-		for k in _cooldowns.keys():
-			var t: float = _cooldowns[k] - dt
-			if t <= 0.0:
-				_cooldowns.erase(k)
-			else:
-				_cooldowns[k] = t
+	for ci in range(_cd_id.size() - 1, -1, -1):
+		var t: float = _cd_t[ci] - dt
+		if t <= 0.0:
+			_cd_id.remove_at(ci)
+			_cd_t.remove_at(ci)
+		else:
+			_cd_t[ci] = t
 
 	var n := state.get_contact_count()
 	touching = n > 0
@@ -269,47 +270,49 @@ func _integrate_forces(state: PhysicsDirectBodyState2D) -> void:
 				if creature != null:
 					creature.credit_damage(td, true, projectile)
 
-		# --- impact ------------------------------------------------------
-		if _cooldowns.has(oid):
-			continue
-		var r_s := cp - my_c
-		var v_self := my_lv + Vector2(-r_s.y, r_s.x) * my_av
-		var rel := v_self - v_other
-		var vn := absf(rel.dot(nrm))
-		var vt := absf(rel.dot(Vector2(-nrm.y, nrm.x)))
+		_impact(cp, nrm, my_c, my_lv, my_av, other_dmg, other_tan,
+			other_mass, v_other, oid, other_part, tower)
 
-		# A weapon strikes with the momentum of the whole machine behind it, not
-		# with its own mass. Pin joints transmit force, so a spike on a charging
-		# chassis carries the chassis's momentum — using the part's own 0.18 kg
-		# made every weapon hit softer than simply ramming with the hull, which
-		# is why the balance probe showed weapons as dead weight.
-		var my_eff := effective_mass()
-		var their_eff := other_part.effective_mass() if other_part != null else other_mass
-		var reduced := my_eff if their_eff > 1.0e8 else (my_eff * their_eff) / (my_eff + their_eff)
 
-		# damage taken by me: their lethality, their slicing profile
-		var eff_in := vn + other_tan * vt
-		var raw_in := reduced * eff_in - GameConst.IMPACT_THRESHOLD
-		# damage I deal: my lethality, my slicing profile
-		var eff_out := vn + tangent * vt
-		var raw_out := reduced * eff_out - GameConst.IMPACT_THRESHOLD
+## Momentum half of a contact: closing speed at the contact point, scaled by the
+## attacker's lethality and the victim's toughness.
+func _impact(cp: Vector2, nrm: Vector2,
+		my_c: Vector2, my_lv: Vector2, my_av: float, other_dmg: float,
+		other_tan: float, other_mass: float, v_other: Vector2, oid: int,
+		other_part: CreaturePart, tw: Tower) -> void:
+	if _cd_id.has(oid):
+		return
+	var r_s := cp - my_c
+	var v_self := my_lv + Vector2(-r_s.y, r_s.x) * my_av
+	var rel := v_self - v_other
+	var vn := absf(rel.dot(nrm))
+	var vt := absf(rel.dot(Vector2(-nrm.y, nrm.x)))
 
-		if raw_in <= 0.0 and raw_out <= 0.0:
-			continue
-		_cooldowns[oid] = GameConst.HIT_COOLDOWN
+	var my_eff := effective_mass()
+	var their_eff := other_part.effective_mass() if other_part != null else other_mass
+	var reduced := my_eff if their_eff > 1.0e8 else (my_eff * their_eff) / (my_eff + their_eff)
 
-		if raw_in > 0.0:
-			var d_in := minf(raw_in * GameConst.DAMAGE_K * other_dmg / toughness, GameConst.MAX_HIT_DAMAGE)
-			var attacker: Node = other_part.owner_creature() if other_part != null else null
-			take_damage(d_in, attacker)
+	var eff_in := vn + other_tan * vt
+	var raw_in := reduced * eff_in - GameConst.IMPACT_THRESHOLD
+	var eff_out := vn + tangent * vt
+	var raw_out := reduced * eff_out - GameConst.IMPACT_THRESHOLD
 
-		if raw_out > 0.0 and tower != null and tower.team != team:
-			var d_out := minf(
-				raw_out * GameConst.DAMAGE_K * dmg_mult / GameConst.TOWER_TOUGH,
-				GameConst.MAX_HIT_DAMAGE)
-			tower.take_damage(d_out)
-			if creature != null:
-				creature.credit_damage(d_out, true, projectile)
+	if raw_in <= 0.0 and raw_out <= 0.0:
+		return
+	_cd_id.append(oid)
+	_cd_t.append(GameConst.HIT_COOLDOWN)
+
+	if raw_in > 0.0:
+		var d_in := minf(raw_in * GameConst.DAMAGE_K * other_dmg / toughness, GameConst.MAX_HIT_DAMAGE)
+		take_damage(d_in, other_part.owner_creature() if other_part != null else null)
+
+	if raw_out > 0.0 and tw != null and tw.team != team:
+		var d_out := minf(
+			raw_out * GameConst.DAMAGE_K * dmg_mult / GameConst.TOWER_TOUGH,
+			GameConst.MAX_HIT_DAMAGE)
+		tw.take_damage(d_out)
+		if creature != null:
+			creature.credit_damage(d_out, true, projectile)
 
 
 ## Mass that actually shows up in a collision: the whole machine when this part

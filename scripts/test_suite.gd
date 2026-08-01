@@ -29,6 +29,10 @@ var failures := 0
 # pump state
 var mode := ""                   # "" | "batch" | "drive"
 var batch_scores: Array = []
+## Distance travelled, kept per repetition rather than overwritten like
+## batch_metrics is, so a noisy measurement can be averaged instead of read off
+## whichever repetition happened to finish last.
+var batch_advances: Array = []
 var batch_left := 0
 var batch_done := Callable()
 var drive_evo: Evolver = null
@@ -45,6 +49,8 @@ var ev_rand: Array[float] = []
 var ev_budget := 25
 var last_metrics_txt := {}
 var batch_metrics := {}
+var epoch: int = 0                 # bumped whenever the harness changes mode
+var run_epoch: Dictionary = {}     # lab slot tag -> epoch that submitted it
 
 
 # ------------------------------------------------------------ reference set
@@ -169,16 +175,87 @@ func _check(label: String, ok: bool, detail: String) -> void:
 	print("  [%s] %-40s %s" % ["PASS" if ok else "FAIL", label, detail])
 
 
-func _measure(genomes: Array, reps: int, cb: Callable, clean: bool = false) -> void:
+func _measure(genomes: Array, reps: int, cb: Callable, clean: bool = false,
+		mirrored: bool = false) -> void:
 	batch_scores = []
+	batch_advances = []
 	for i in genomes.size():
 		batch_scores.append(PackedFloat32Array())
+		batch_advances.append(PackedFloat32Array())
 	batch_left = genomes.size() * reps
 	batch_done = cb
 	mode = "batch"
+	epoch += 1
+	run_epoch.clear()
 	for r in reps:
 		for i in genomes.size():
-			lab.submit(0, i, genomes[i], clean)
+			run_epoch[i] = epoch
+			lab.submit(0, i, genomes[i], clean, mirrored)
+
+
+## Measure every design both ways, COUNTERBALANCED, and hand the caller two
+## arrays per design: the left-to-right runs and the right-to-left ones.
+##
+## Which lane a run draws is not incidental. Lanes sit 1500 px apart, and while
+## a stable design lands within a pixel of itself in any of them, a chaotic one
+## like the copter varies by a factor of four — the lane is a tiny perturbation
+## and the machine amplifies it. Worse, lane assignment is deterministic: the
+## queue drains into lanes in order, so a given slot draws the same handful of
+## lanes every time and two slots never share one.
+##
+## So neither "one batch each way" nor pairing by lane can work — the two
+## directions occupy disjoint lanes either way, and the lane difference swamps
+## the direction difference. What does work is running the pair twice with the
+## order reversed. Direction A takes the first slot in one batch and the second
+## slot in the other, so each direction ends up measured over exactly the same
+## multiset of lanes and the lane cancels out of the comparison.
+func _measure_both_ways(genomes: Array, reps: int, cb: Callable,
+		clean: bool = false) -> void:
+	var half: int = maxi(reps / 2, 1)
+	_measure_into(genomes, half, func(_m: Array):
+		# batch A: slot i went left-to-right, slot n+i went right-to-left
+		var a_first: Array = batch_advances.duplicate(true)
+		_measure_into(genomes, half, func(_m2: Array):
+			# batch B: the same slots, the other way round
+			var out: Array = []
+			for i in genomes.size():
+				var j: int = genomes.size() + i
+				var l2r := PackedFloat32Array(a_first[i])
+				var r2l := PackedFloat32Array(a_first[j])
+				for v in batch_advances[j]:
+					l2r.append(v)
+				for v in batch_advances[i]:
+					r2l.append(v)
+				out.append({"l2r": l2r, "r2l": r2l})
+			cb.call(out)
+		, clean, true)
+	, clean, false)
+
+
+func _measure_into(genomes: Array, reps: int, cb: Callable, clean: bool,
+		swapped: bool) -> void:
+	var n: int = genomes.size()
+	batch_scores = []
+	batch_advances = []
+	for i in n * 2:
+		batch_scores.append(PackedFloat32Array())
+		batch_advances.append(PackedFloat32Array())
+	batch_left = n * 2 * reps
+	batch_done = cb
+	mode = "batch"
+	epoch += 1
+	run_epoch.clear()
+	for r in reps:
+		for i in n:
+			var j: int = n + i
+			run_epoch[i] = epoch
+			run_epoch[j] = epoch
+			# `mirrored` used to be accepted by _measure and then dropped on the
+			# floor, so every "right-to-left" measurement was in fact another
+			# left-to-right one and the handedness check was comparing a run
+			# against a repeat of itself.
+			lab.submit(0, i, genomes[i], clean, swapped)
+			lab.submit(0, j, genomes[i], clean, not swapped)
 
 
 ## Drive only the listed slots, and count *their* completed comparisons — the
@@ -199,6 +276,8 @@ func _drive(e: Evolver, slots: Array, cycles: int, cb: Callable) -> void:
 	drive_done = cb
 	inflight = {}
 	mode = "drive"
+	epoch += 1
+	run_epoch.clear()
 
 
 func _drive_progress() -> int:
@@ -209,6 +288,11 @@ func _drive_progress() -> int:
 
 
 func _on_run(_team: int, slot: int, g: Genome, score: float, _m: Dictionary) -> void:
+	# Runs finish asynchronously, so a batch that has already been reported can
+	# still have creatures in the lanes. Drop anything issued before the current
+	# stage began rather than filing it against whatever is running now.
+	if int(run_epoch.get(slot, -1)) != epoch:
+		return
 	if mode == "batch":
 		batch_metrics[slot] = _m
 		var prev: String = last_metrics_txt.get(slot, "")
@@ -218,6 +302,10 @@ func _on_run(_team: int, slot: int, g: Genome, score: float, _m: Dictionary) -> 
 		var a: PackedFloat32Array = batch_scores[slot]
 		a.append(score)
 		batch_scores[slot] = a
+		if slot < batch_advances.size():
+			var adv: PackedFloat32Array = batch_advances[slot]
+			adv.append(float(_m.get("advance", 0.0)))
+			batch_advances[slot] = adv
 		batch_left -= 1
 		if batch_left <= 0:
 			mode = ""
@@ -246,6 +334,7 @@ func _physics_process(_delta: float) -> void:
 		var want := drive_evo.lab_wanted(i)
 		if want != null:
 			inflight[i] = true
+			run_epoch[i] = epoch
 			lab.submit(0, i, want)
 
 
@@ -269,6 +358,12 @@ func _advance() -> void:
 			else: _advance()
 		6:
 			if suite in ["stagnation"]: _test_stagnation()
+			else: _advance()
+		7:
+			if suite in ["fingerprint"]: _test_fingerprint()
+			else: _advance()
+		8:
+			if suite in ["symmetry", "all"]: _test_symmetry()
 			else: _advance()
 		_:
 			print("")
@@ -652,6 +747,115 @@ func _stag_step(e: Evolver, done_blocks: int) -> void:
 		for i in GameConfig.n_slots:
 			(stag_hist[i] as Array).append(e.best_lab(i))
 		_stag_step(e, done_blocks + 1))
+
+
+# ------------------------------------------------- 7. behavioural fingerprint
+
+## Exact measurements of known designs. The proving ground is deterministic, so
+## these numbers must not move by a single pixel when the only thing that
+## changed was how fast the code runs. This is the regression gate for
+## performance work: optimise freely, but the fingerprint has to match.
+func _test_fingerprint() -> void:
+	print("")
+	print("[7] behavioural fingerprint (must be bit-identical across optimisations)")
+	var names := ["car", "copter", "balloon", "rocket", "gunship", "rusher", "jammed", "inert"]
+	var gs: Array = [ref_car(), ref_copter(), ref_balloon(), ref_rocket(),
+		ref_gunship(), rusher(), ref_jammed(), ref_inert()]
+	_measure(gs, 1, func(m: Array):
+		for i in names.size():
+			var mm: Dictionary = batch_metrics.get(i, {})
+			print("      %-8s adv %10.4f  high %9.4f  dmg %9.4f  air %9.4f  rng %9.4f  int %.6f" % [
+				names[i], float(mm.get("advance", 0.0)), float(mm.get("height", 0.0)),
+				float(mm.get("dmg", 0.0)), float(mm.get("air", 0.0)),
+				float(mm.get("ranged", 0.0)), float(mm.get("integrity", 0.0))])
+		_advance())
+
+
+# ----------------------------------------------- 8. is the field even-handed?
+
+## A brain trained on the left will be asked to play the right. If a design
+## travels further one way than the other, every opponent in the league is
+## fighting uphill and the champion's win rate is measuring handedness rather
+## than skill.
+var sym_normal: Array = []
+
+## Repetitions per direction. These have to carry a *statistical* comparison,
+## Repetitions per direction. Split in half between the two orderings that make
+## the comparison counterbalanced, so this wants to stay even.
+const SYM_REPS := 12
+## Designs slower than this barely move, so a percentage difference between two
+## of their runs is a division by almost nothing. They are still run and
+## printed — they just cannot carry the verdict.
+const SYM_MIN_ADVANCE := 200.0
+## How many standard errors a gap has to clear before it counts as handedness
+## rather than noise. Deliberately generous, because the failure this is here to
+## catch — a motor whose mirrored form thrusts the wrong way — moves a design by
+## multiples of its own spread, not by a few percent.
+const SYM_SIGMA := 2.5
+## And how large the gap has to be in plain terms, as a fraction of the further
+## of the two distances, before it is worth caring about at all.
+const SYM_MIN_REL := 0.10
+
+
+## A design that behaves the same played left-to-right and right-to-left has no
+## business behaving differently, and a difference here means the field, not the
+## design, is deciding matches.
+##
+## The measurement is counterbalanced across lanes — see _measure_both_ways for
+## why that is the only arrangement that works here.
+##
+## What comes back is then judged on two bars, because either alone misreads one
+## of these designs. The gap must be big enough to matter: the car repeats to
+## under a pixel, so its sub-pixel difference sits many standard errors from
+## zero and still means nothing. And it must be big enough to be real: the
+## copter's spread is wide enough that a moderate gap is unremarkable.
+func _test_symmetry() -> void:
+	print("")
+	print("[8] same designs played left-to-right vs right-to-left (%d runs each)" % SYM_REPS)
+	var gs: Array = [ref_car(), ref_copter(), rusher(), ref_walker()]
+	_measure_both_ways(gs, SYM_REPS, func(res: Array):
+		var names := ["car", "copter", "rusher", "walker"]
+		var worst := 0.0
+		var worst_name := "none"
+		for i in gs.size():
+			var la: PackedFloat32Array = res[i]["l2r"]
+			var ra: PackedFloat32Array = res[i]["r2l"]
+			var a := Evolver._mean(la)
+			var b := Evolver._mean(ra)
+			var se := sqrt(_var_of(la) / maxf(float(la.size()), 1.0)
+				+ _var_of(ra) / maxf(float(ra.size()), 1.0))
+			var rel: float = absf(a - b) / maxf(maxf(a, b), 1.0)
+			var sigmas: float = absf(a - b) / maxf(se, 1.0e-3)
+			var counts: bool = maxf(a, b) >= SYM_MIN_ADVANCE and la.size() >= 4
+			var handed: bool = counts and rel >= SYM_MIN_REL and sigmas >= SYM_SIGMA
+			if handed and rel > worst:
+				worst = rel
+				worst_name = names[i]
+			print("      %-8s L>R %7.1f +-%6.1f   R>L %7.1f +-%6.1f   diff %5.1f%%  %4.1f sigma%s" % [
+				names[i], a, sqrt(_var_of(la)), b, sqrt(_var_of(ra)),
+				rel * 100.0, sigmas,
+				("   HANDED" if handed else ("" if counts else "   (not judged)"))])
+		_check("field is even-handed", worst_name == "none",
+			"worst %s (%.1f%%)" % [worst_name, worst * 100.0])
+		_advance()
+	, false)
+
+
+## Population variance. Used to size the noise band the symmetry check judges
+## against, so a chaotic design is not mistaken for a handed one.
+static func _var_of(a) -> float:
+	var n: int = a.size()
+	if n < 2:
+		return 0.0
+	var m := 0.0
+	for v in a:
+		m += float(v)
+	m /= float(n)
+	var s := 0.0
+	for v in a:
+		var d := float(v) - m
+		s += d * d
+	return s / float(n)
 
 
 static func _mean_of(a: Array) -> float:

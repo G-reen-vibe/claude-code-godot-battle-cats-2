@@ -239,7 +239,7 @@ func _drive(p: CreaturePart, delta: float) -> void:
 		GameConst.M_OSC:
 			if p.parent_part == null or not is_instance_valid(p.parent_part) or not p.parent_part.alive:
 				return
-			var swing := GameConst.LEG_SWING * p.amp * sin(TAU * p.freq * clock + p.phase)
+			var swing := dir * GameConst.LEG_SWING * p.amp * sin(TAU * p.freq * clock + p.phase)
 			var target_rel := p.rest_rel_angle + swing
 			var cur_rel := p.rotation - p.parent_part.rotation
 			var err := wrapf(target_rel - cur_rel, -PI, PI)
@@ -259,7 +259,7 @@ func _drive(p: CreaturePart, delta: float) -> void:
 			# does push the creature up. Flap the wrong way and you go nowhere.
 			if p.parent_part == null or not is_instance_valid(p.parent_part) or not p.parent_part.alive:
 				return
-			var sw := GameConst.WING_SWING * p.amp * sin(TAU * p.freq * GameConst.WING_FLAP_RATE * clock + p.phase)
+			var sw := dir * GameConst.WING_SWING * p.amp * sin(TAU * p.freq * GameConst.WING_FLAP_RATE * clock + p.phase)
 			var tgt := p.rest_rel_angle + sw
 			var cur := p.rotation - p.parent_part.rotation
 			var e := wrapf(tgt - cur, -PI, PI)
@@ -272,7 +272,7 @@ func _drive(p: CreaturePart, delta: float) -> void:
 		GameConst.M_ROTOR:
 			# helicopter: spin hard, get lift along the rotor's own -y
 			var rt := GameConst.ROTOR_TORQUE * drive_mass * p.half_len * power
-			var spin := clampf(GameConst.WHEEL_KP * (GameConst.ROTOR_SPIN * p.amp - p.angular_velocity),
+			var spin := clampf(GameConst.WHEEL_KP * (dir * GameConst.ROTOR_SPIN * p.amp - p.angular_velocity),
 				-1.0, 1.0) * rt
 			p.apply_torque(spin)
 			_react(p, -spin * GameConst.REACTION)
@@ -284,7 +284,16 @@ func _drive(p: CreaturePart, delta: float) -> void:
 			if hub == null or not is_instance_valid(hub) or not hub.alive:
 				hub = core
 			if hub != null and is_instance_valid(hub):
-				p.apply_central_force(Vector2(0.0, -lift).rotated(hub.global_rotation + p.rest_rel_angle))
+				# The `dir` on the lift is what keeps a mirrored rotor pointing at
+				# the sky. Mirroring a layout maps every angle to PI minus itself,
+				# and rotating a vector by PI-a is the *negative* of reflecting it
+				# — a reflection reverses handedness, a rotation cannot. That is
+				# harmless for every other motor here because they all thrust
+				# along their own local x, where the two sign errors cancel. This
+				# is the one force built along local y, so it came out inverted:
+				# a right-hand helicopter drove itself into the ground.
+				p.apply_central_force(
+					Vector2(0.0, -lift * dir).rotated(hub.global_rotation + p.rest_rel_angle))
 
 		GameConst.M_CRAWL:
 			p.motor_clock += delta
@@ -310,7 +319,7 @@ func _drive(p: CreaturePart, delta: float) -> void:
 			# a blade on a motor: needs no ground contact, so it works in the
 			# air and while pinned against a tower
 			var st := GameConst.SPINNER_TORQUE * drive_mass * p.half_len * power
-			var sp := clampf(GameConst.WHEEL_KP * (GameConst.SPINNER_SPIN * p.amp * p.spin_dir - p.angular_velocity),
+			var sp := clampf(GameConst.WHEEL_KP * (dir * GameConst.SPINNER_SPIN * p.amp * p.spin_dir - p.angular_velocity),
 				-1.0, 1.0) * st
 			p.apply_torque(sp)
 			_react(p, -sp * GameConst.REACTION * 0.5)

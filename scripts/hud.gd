@@ -19,18 +19,33 @@ static func _bar(frac: float) -> String:
 func refresh(mgr: Node) -> void:
 	if top_bar == null:
 		return
-	var blue: PickerAgent = mgr.blue
-	var wr := 100.0 * float(mgr.blue_record[0]) / float(maxi(mgr.total_matches, 1))
-	top_bar.text = "NEURAL CREATURE SIEGE   %d arenas   speed x%d   BLUE %d-%d-%d (%.0f%% win)   %s\n%s   retired %d   migrations %d   lab runs %d" % [
-		mgr.arenas.size(), int(mgr.time_scale), mgr.blue_record[0], mgr.blue_record[1],
-		mgr.blue_record[2], wr, mgr.status_line, mgr.last_match_summary,
-		mgr.prunes, mgr.migrations, mgr.lab.runs_done]
-	left_panel.text = _brain_panel(mgr, blue, "BLUE (plays every arena)")
+	var focused: PickerAgent = mgr.arenas[mgr.focus].blue
+	# Share of *decided* matches won from the left-hand seat. Draws are excluded
+	# because they say nothing about handedness, and there are enough of them to
+	# drag the figure toward 0% if they are counted as losses. 50% is even.
+	var decided: int = mgr.side_record[0] + mgr.side_record[2]
+	var lean := 100.0 * float(mgr.side_record[0]) / float(maxi(decided, 1))
+	top_bar.text = "NEURAL CREATURE SIEGE   %d policies   speed x%d   sides %dB %dD %dR (blue %.0f%% of decided)   %s\n%s   retired %d   reshuffles %d   migrations %d   lab runs %d" % [
+		mgr.policies.size(), int(mgr.time_scale), mgr.side_record[0],
+		mgr.side_record[1], mgr.side_record[2], lean, mgr.status_line,
+		mgr.last_match_summary, mgr.prunes, mgr.reshuffles, mgr.migrations,
+		mgr.lab.runs_done]
+	left_panel.text = _brain_panel(mgr, focused, "P%d (blue here, red in arena %d)" % [
+		mgr.focus, _red_seat_of(mgr, mgr.focus)])
 	right_panel.text = _league_panel(mgr)
 	bottom_bar.text = "[space] pause   [1-5] speed   [ [ ] ] switch arena   [C] recentre   [S] save   [H] hide UI   [G] proving ground   [esc] menu"
 
 
-## The champion's workbench, in full.
+## Which arena a policy is currently playing its red match in. The pairing is a
+## bijection, so this always exists and is always unique.
+func _red_seat_of(mgr: Node, policy_index: int) -> int:
+	for i in mgr.arenas.size():
+		if mgr.pairing[i] == policy_index:
+			return i
+	return policy_index
+
+
+## The focused arena's blue policy and its workbench, in full.
 func _brain_panel(mgr: Node, a: PickerAgent, title: String) -> String:
 	var arena: Arena = mgr.arenas[mgr.focus]
 	var t: Tower = arena.towers[0]
@@ -55,27 +70,29 @@ func _brain_panel(mgr: Node, a: PickerAgent, title: String) -> String:
 	return "\n".join(lines)
 
 
-## Every opponent at a glance, so a stale or dominant one is obvious.
+## The whole population at a glance. The two per-side rates are the useful pair:
+## a gap between them is either a policy that has only learned one end of the
+## field, or a field that is not even.
 func _league_panel(mgr: Node) -> String:
 	var lines: Array[String] = []
-	lines.append("THE LEAGUE   (blue faces all of them at once)")
-	lines.append("arena  opp W-D-L   winrate  gen  best design")
-	for i in mgr.arenas.size():
-		var a: Arena = mgr.arenas[i]
-		var r: PickerAgent = mgr.reds[i]
-		var played := r.wins + r.losses + r.draws
-		var wr := 100.0 * float(r.wins) / float(maxi(played, 1))
+	lines.append("THE POPULATION   (each plays one blue seat and one red seat)")
+	lines.append("policy  W-D-L    pts   asB   asR  gen  best design")
+	for i in mgr.policies.size():
+		var p: PickerAgent = mgr.policies[i]
 		var best := 0
 		for k in GameConfig.n_slots:
-			if r.evo.best_lab(k) > r.evo.best_lab(best):
+			if p.evo.best_lab(k) > p.evo.best_lab(best):
 				best = k
-		lines.append("%s %d   %3d-%3d-%3d  %4.0f%%  %4d  %s" % [
-			">" if i == mgr.focus else " ", i + 1, r.wins, r.draws, r.losses, wr,
-			r.evo.generation, r.evo.active_genome(best).describe()])
+		lines.append("%sP%-4d %3d-%3d-%3d %4.0f%% %4.0f%% %4.0f%% %4d  %s" % [
+			">" if i == mgr.focus else " ", i, p.wins, p.draws, p.losses,
+			p.strength() * 100.0, p.side_strength(0) * 100.0,
+			p.side_strength(1) * 100.0, p.evo.generation,
+			p.evo.active_genome(best).describe()])
 	lines.append("")
-	lines.append("hp this match:")
+	lines.append("this round:")
 	for i in mgr.arenas.size():
 		var a: Arena = mgr.arenas[i]
-		lines.append("  %d  blue %4d  red %4d   %4.1fs" % [
-			i + 1, int(a.towers[0].hp), int(a.towers[1].hp), a.match_time])
+		lines.append("  %sarena %d  P%d %4d  vs  P%d %4d   %4.1fs" % [
+			">" if i == mgr.focus else " ", i, i, int(a.towers[0].hp),
+			mgr.pairing[i], int(a.towers[1].hp), a.match_time])
 	return "\n".join(lines)

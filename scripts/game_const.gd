@@ -412,7 +412,13 @@ const BASE_TICKS := 60
 static func set_speed(s: float) -> void:
 	Engine.time_scale = s
 	Engine.physics_ticks_per_second = int(round(BASE_TICKS * s))
-	Engine.max_physics_steps_per_frame = maxi(8, int(ceil(s * 8.0)))
+	# Deliberately small and NOT scaled with speed. Letting this grow turns a
+	# missed step budget into a spiral: the engine tries to catch up by running
+	# dozens of physics steps inside one frame, which pushes the frame even
+	# further behind. Measured at 4x speed it collapsed from 203 FPS to 6.
+	# Capped low, an overloaded machine simply runs game time slower than asked
+	# while staying smooth and responsive, which is a far better failure mode.
+	Engine.max_physics_steps_per_frame = 2
 
 
 ## The integration step the physics solver is actually using, in seconds.

@@ -20,17 +20,24 @@ var horizon: int = 192
 var epochs: int = 3
 var minibatch: int = 32
 
-# rollout buffer
+# rollout buffer: what seats are filling right now
 var obs_buf: Array = []            # PackedFloat32Array
 var mask_buf: Array = []           # PackedFloat32Array
 var act_buf: PackedInt32Array = PackedInt32Array()
 var logp_buf: PackedFloat32Array = PackedFloat32Array()
-var rew_buf: PackedFloat32Array = PackedFloat32Array()
-var val_buf: PackedFloat32Array = PackedFloat32Array()
-var done_buf: PackedFloat32Array = PackedFloat32Array()
 var adv_buf: PackedFloat32Array = PackedFloat32Array()
 var ret_buf: PackedFloat32Array = PackedFloat32Array()
-var path_start: int = 0
+
+# training set: what the update in progress is sweeping over. Held separately
+# so that episodes finishing mid-update land in a clean rollout buffer instead
+# of being wiped when the update ends. A brain seated in two arenas submits
+# often enough that the old shared buffer threw away a real share of them.
+var _t_obs: Array = []
+var _t_mask: Array = []
+var _t_act: PackedInt32Array = PackedInt32Array()
+var _t_logp: PackedFloat32Array = PackedFloat32Array()
+var _t_adv: PackedFloat32Array = PackedFloat32Array()
+var _t_ret: PackedFloat32Array = PackedFloat32Array()
 
 # update state
 var updating: bool = false
@@ -199,12 +206,8 @@ func submit(t: Dictionary, last_value: float) -> void:
 		mask_buf.append((t["mask"] as Array)[i])
 		act_buf.append((t["act"] as PackedInt32Array)[i])
 		logp_buf.append((t["logp"] as PackedFloat32Array)[i])
-		val_buf.append(val[i])
-		rew_buf.append(rew[i])
-		done_buf.append(done[i])
 		adv_buf.append(adv[i])
 		ret_buf.append(ret[i])
-	path_start = obs_buf.size()
 
 
 func ready() -> bool:
@@ -215,17 +218,32 @@ func begin_update() -> bool:
 	var n := obs_buf.size()
 	if n < minibatch or updating:
 		return false
+	# Hand the whole rollout over to the update and start a fresh buffer, so a
+	# match that ends while this is running keeps its experience.
+	_t_obs = obs_buf
+	_t_mask = mask_buf
+	_t_act = act_buf
+	_t_logp = logp_buf
+	_t_adv = adv_buf
+	_t_ret = ret_buf
+	obs_buf = []
+	mask_buf = []
+	act_buf = PackedInt32Array()
+	logp_buf = PackedFloat32Array()
+	adv_buf = PackedFloat32Array()
+	ret_buf = PackedFloat32Array()
+
 	var mean := 0.0
 	for i in n:
-		mean += adv_buf[i]
+		mean += _t_adv[i]
 	mean /= float(n)
 	var var_sum := 0.0
 	for i in n:
-		var d := adv_buf[i] - mean
+		var d := _t_adv[i] - mean
 		var_sum += d * d
 	var sd := sqrt(var_sum / float(n)) + 1.0e-6
 	for i in n:
-		adv_buf[i] = (adv_buf[i] - mean) / sd
+		_t_adv[i] = (_t_adv[i] - mean) / sd
 
 	_perm = PackedInt32Array()
 	_perm.resize(n)
@@ -269,12 +287,12 @@ func update_step() -> bool:
 
 	for k in range(_cursor, stop):
 		var idx := _perm[k]
-		var obs: PackedFloat32Array = obs_buf[idx]
-		var mask: PackedFloat32Array = mask_buf[idx]
-		var a := act_buf[idx]
-		var adv := adv_buf[idx]
-		var ret := ret_buf[idx]
-		var old_logp := logp_buf[idx]
+		var obs: PackedFloat32Array = _t_obs[idx]
+		var mask: PackedFloat32Array = _t_mask[idx]
+		var a := _t_act[idx]
+		var adv := _t_adv[idx]
+		var ret := _t_ret[idx]
+		var old_logp := _t_logp[idx]
 
 		var logits := actor.forward(obs)
 		var hid := PackedFloat32Array(actor.h)
@@ -355,17 +373,15 @@ func _advance_epoch() -> bool:
 	return false
 
 
+## Release the finished training set. The live rollout buffer is untouched —
+## anything that arrived during the update is still waiting there.
 func _clear() -> void:
-	obs_buf.clear()
-	mask_buf.clear()
-	act_buf.clear()
-	logp_buf.clear()
-	rew_buf.clear()
-	val_buf.clear()
-	done_buf.clear()
-	adv_buf.clear()
-	ret_buf.clear()
-	path_start = 0
+	_t_obs = []
+	_t_mask = []
+	_t_act = PackedInt32Array()
+	_t_logp = PackedFloat32Array()
+	_t_adv = PackedFloat32Array()
+	_t_ret = PackedFloat32Array()
 
 
 func to_dict() -> Dictionary:

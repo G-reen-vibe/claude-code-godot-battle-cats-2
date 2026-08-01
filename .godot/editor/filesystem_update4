@@ -14,3 +14,6 @@ res://scripts/game_config.gd
 res://scripts/menu.gd
 res://main.tscn
 res://scripts/mlp.gd
+res://_probe.gd
+res://scripts/arena.gd
+res://_flight.gd

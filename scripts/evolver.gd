@@ -43,7 +43,6 @@ const DISTINCT_W := 1.5
 ## Quality at which a design earns its full diversity bonus.
 const QUALITY_REF := 6.0
 
-var team: int = 0
 var slots: Array[Dictionary] = []
 var archive: Array = []              # PackedFloat32Array behaviour vectors
 var rng := RandomNumberGenerator.new()
@@ -69,8 +68,11 @@ var pending_resets: Array[int] = []
 var culls: int = 0
 
 
-func _init(p_team: int, seed_value: int = 0) -> void:
-	team = p_team
+## A workshop is not tied to a side — the policy that owns it plays both — so
+## the only thing it needs at birth is its seed. This used to take a leading
+## team argument, which silently swallowed the seed every caller was passing and
+## left every workshop randomised.
+func _init(seed_value: int = 0) -> void:
 	if seed_value != 0:
 		rng.seed = seed_value
 	else:
@@ -148,6 +150,11 @@ func quality(m: Dictionary) -> float:
 
 
 func report_lab(i: int, genome: Genome, score: float, metrics: Dictionary = {}) -> void:
+	# Defensive: a result can only ever belong to a real lineage. Anything else
+	# is a stale or mis-tagged run and must not be allowed to corrupt state.
+	if i < 0 or i >= slots.size():
+		stale_reports += 1
+		return
 	if not metrics.is_empty():
 		score = quality(metrics)
 	var pop: Array = slots[i]["pop"]

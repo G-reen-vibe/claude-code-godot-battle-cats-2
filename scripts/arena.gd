@@ -7,9 +7,11 @@ extends Node2D
 ## nothing in one can touch another. They share the physics world but not any
 ## space, which is much cheaper than giving each its own viewport and world.
 ##
-## The blue seat is the same brain in every arena — it is learning from all the
-## matchups at once. The red seat is a different opponent in each, so the shared
-## brain is never optimising against a single quirk.
+## Both seats hold members of the same population. Arena i always seats policy i
+## on blue; red is drawn from a shuffled pairing of the same policies, so every
+## policy plays one match as the left-hand side and one as the right-hand side
+## simultaneously, against a different opponent in each. Nothing here is special
+## to a side — see GameManager for how the pairing is built.
 
 const HEIGHT_PITCH := 1700.0
 
@@ -127,8 +129,12 @@ func tick(delta: float) -> void:
 			if is_instance_valid(c) and c.alive:
 				best = maxf(best, clampf(c.max_advance / GameConst.FIELD_WIDTH, 0.0, 1.2))
 		best_front[side] = maxf(best_front[side], best)
+	# Both sides read the world before either changes it, so neither seat gets to
+	# see the other's new unit before choosing its own.
 	blue.step(delta, self, 0, blue_seat)
 	red.step(delta, self, 1, red_seat)
+	blue.commit(self, 0, blue_seat)
+	red.commit(self, 1, red_seat)
 
 	if towers[0].hp <= 0.0 or towers[1].hp <= 0.0 \
 			or match_time >= GameConfig.match_time:

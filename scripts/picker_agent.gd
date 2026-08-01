@@ -51,6 +51,12 @@ var match_return: float = 0.0
 var wins: int = 0
 var losses: int = 0
 var draws: int = 0
+## The same record split by which end of the field it was earned on. A policy
+## now plays both, so the totals average the two and cannot tell you whether it
+## is genuinely strong or merely comfortable on one side.
+var side_wins: PackedInt32Array = PackedInt32Array([0, 0])
+var side_losses: PackedInt32Array = PackedInt32Array([0, 0])
+var side_draws: PackedInt32Array = PackedInt32Array([0, 0])
 var holds: int = 0
 var builds: int = 0
 var saves: int = 0   # decisions spent banking for something not yet affordable
@@ -180,12 +186,13 @@ static func new_seat() -> Dictionary:
 	return {"timer": 0.0, "pending": false, "obs": null, "mask": null,
 		"action": 0, "logp": 0.0, "value": 0.0, "reward": 0.0,
 		"own_taken": 0.0, "foe_taken": 0.0, "kills": 0, "losses": 0, "front": 0.0,
-		"traj": PPO.new_trajectory(), "return": 0.0}
+		"traj": PPO.new_trajectory(), "return": 0.0, "decided": false}
 
 
 func reset_seat(seat: Dictionary) -> void:
 	seat["timer"] = 0.0
 	seat["pending"] = false
+	seat["decided"] = false
 	seat["reward"] = 0.0
 	seat["own_taken"] = 0.0
 	seat["foe_taken"] = 0.0
@@ -223,6 +230,13 @@ func _drain_reward(arena: Node, side: int, seat: Dictionary) -> float:
 
 # ------------------------------------------------------------------ acting
 
+## Phase one of a tick: look at the world and choose, but change nothing.
+##
+## Deciding and acting are separate calls because both seats in an arena run off
+## the same clock, so they always decide on the same tick. Whoever went first
+## used to spawn its unit before the other built its observation, handing the
+## second mover a systematically fresher picture of the field every single
+## decision. Splitting the two phases means both sides read the same world.
 func step(delta: float, arena: Node, side: int, seat: Dictionary) -> void:
 	_drain_slot_resets()
 	seat["reward"] = float(seat["reward"]) + _drain_reward(arena, side, seat)
@@ -231,6 +245,27 @@ func step(delta: float, arena: Node, side: int, seat: Dictionary) -> void:
 		return
 	seat["timer"] = float(seat["timer"]) + GameConst.DECISION_INTERVAL
 	_decide(arena, side, seat)
+	seat["decided"] = true
+
+
+## Phase two: carry out whatever step() settled on. The two sides never
+## interact here — spawn room and the bank are both per-side — so the order
+## these are called in carries no advantage.
+func commit(arena: Node, side: int, seat: Dictionary) -> void:
+	if not bool(seat["decided"]):
+		return
+	seat["decided"] = false
+	var action := int(seat["action"])
+	if action == GameConfig.act_hold():
+		holds += 1
+	elif arena.spawn_creature(side, action):
+		builds += 1
+		for i in GameConfig.n_slots:
+			usage[i] *= USAGE_DECAY
+		usage[action] += 1.0 - USAGE_DECAY
+		spawn_counts[action] += 1
+	else:
+		saves += 1
 
 
 func _decide(arena: Node, side: int, seat: Dictionary) -> void:
@@ -254,17 +289,6 @@ func _decide(arena: Node, side: int, seat: Dictionary) -> void:
 	seat["value"] = float(res["value"])
 	seat["pending"] = true
 
-	if last_action == GameConfig.act_hold():
-		holds += 1
-	elif arena.spawn_creature(side, last_action):
-		builds += 1
-		for i in GameConfig.n_slots:
-			usage[i] *= USAGE_DECAY
-		usage[last_action] += 1.0 - USAGE_DECAY
-		spawn_counts[last_action] += 1
-	else:
-		saves += 1
-
 
 ## Close this seat's episode and hand its trajectory to the shared learner.
 func end_match(arena: Node, side: int, seat: Dictionary, outcome: int) -> void:
@@ -273,15 +297,18 @@ func end_match(arena: Node, side: int, seat: Dictionary, outcome: int) -> void:
 	if outcome > 0:
 		terminal = 12.0 + 8.0 * (1.0 - clampf(arena.match_time / GameConfig.match_time, 0.0, 1.0))
 		wins += 1
+		side_wins[side] += 1
 	elif outcome < 0:
 		terminal = -12.0
 		losses += 1
+		side_losses[side] += 1
 	else:
 		var own: Tower = arena.towers[side]
 		var foe: Tower = arena.towers[1 - side]
 		terminal = 6.0 * ((own.hp - foe.hp) / maxf(GameConfig.tower_hp, 1.0))
 		terminal += 4.0 * (arena.best_front[side] - arena.best_front[1 - side])
 		draws += 1
+		side_draws[side] += 1
 	seat["reward"] = float(seat["reward"]) + terminal
 
 	if bool(seat["pending"]):
@@ -305,12 +332,39 @@ func _adapt_entropy() -> void:
 		ppo.explore_floor = maxf(FLOOR_MIN, ppo.explore_floor - FLOOR_STEP * 0.5)
 
 
+# ------------------------------------------------------------------ standings
+
+func played() -> int:
+	return wins + losses + draws
+
+
+## Points-per-match over both seats, on 0..1. A draw counts half, which stops a
+## policy that has learned to stall from reading the same as one that loses.
+## Below a handful of matches there is nothing to measure, so it reports par.
+func strength() -> float:
+	var n := played()
+	if n < 4:
+		return 0.5
+	return (float(wins) + 0.5 * float(draws)) / float(n)
+
+
+## The same figure for one end of the field. Comparing the two is the cheapest
+## check that the arena is not handed: a policy that plays both sides equally
+## often should score about the same on each.
+func side_strength(side: int) -> float:
+	var n := side_wins[side] + side_losses[side] + side_draws[side]
+	if n < 4:
+		return 0.5
+	return (float(side_wins[side]) + 0.5 * float(side_draws[side])) / float(n)
+
+
 # --------------------------------------------------------------- persistence
 
 func to_dict() -> Dictionary:
 	return {
 		"ppo": ppo.to_dict(), "evo": evo.to_dict(), "usage": usage,
 		"spawns": spawn_counts, "wins": wins, "losses": losses, "draws": draws,
+		"side_wins": side_wins, "side_losses": side_losses, "side_draws": side_draws,
 		"reward_ema": reward_ema,
 	}
 
@@ -333,5 +387,16 @@ func load_dict(d: Dictionary) -> bool:
 	wins = int(d.get("wins", 0))
 	losses = int(d.get("losses", 0))
 	draws = int(d.get("draws", 0))
+	# Packed arrays copy on assignment, so each of these has to be restored by
+	# name rather than through a loop over references.
+	var sw: PackedInt32Array = d.get("side_wins", PackedInt32Array())
+	if sw.size() == 2:
+		side_wins = sw
+	var sl: PackedInt32Array = d.get("side_losses", PackedInt32Array())
+	if sl.size() == 2:
+		side_losses = sl
+	var sd: PackedInt32Array = d.get("side_draws", PackedInt32Array())
+	if sd.size() == 2:
+		side_draws = sd
 	reward_ema = float(d.get("reward_ema", 0.0))
 	return ok

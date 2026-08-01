@@ -19,6 +19,9 @@ extends RefCounted
 const MAX_PARTS := 14  # hard ceiling; GameConfig.max_parts is the live limit
 
 var parts: Array[Dictionary] = []
+var _cost_cache: float = -1.0
+var _feat_cache: PackedFloat32Array = PackedFloat32Array()
+var _mass_cache: float = -1.0
 
 
 static func _clampf_gene(v: float, lo: float, hi: float) -> float:
@@ -103,7 +106,15 @@ func clone() -> Genome:
 
 
 ## Force every gene back into the legal envelope for its type.
+## Any structural edit invalidates the derived caches.
+func _invalidate() -> void:
+	_cost_cache = -1.0
+	_mass_cache = -1.0
+	_feat_cache = PackedFloat32Array()
+
+
 func sanitize() -> void:
+	_invalidate()
 	if parts.is_empty():
 		parts.append({
 			"type": GameConst.CORE, "len": 34.0, "thick": 30.0, "parent": -1,
@@ -130,17 +141,23 @@ func sanitize() -> void:
 
 
 func cost() -> float:
+	if _cost_cache >= 0.0:
+		return _cost_cache
 	var c := 0.0
 	for p in parts:
 		c += GameConst.part_cost(p)
+	_cost_cache = c
 	return c
 
 
 func total_mass() -> float:
+	if _mass_cache >= 0.0:
+		return _mass_cache
 	var m := 0.0
 	for p in parts:
 		var d: Dictionary = GameConst.PART_DEFS[p["type"]]
 		m += float(d["density"]) * GameConst.part_area(p) / 1000.0
+	_mass_cache = m
 	return m
 
 
@@ -168,6 +185,8 @@ func count_of(ptype: int) -> int:
 ## Fixed-width descriptor handed to the picker network. This is the bridge
 ## between "what the workshop built" and "what the tower can reason about".
 func features() -> PackedFloat32Array:
+	if not _feat_cache.is_empty():
+		return _feat_cache
 	var f := PackedFloat32Array()
 	f.resize(9)
 	f[0] = float(parts.size()) / float(maxi(GameConfig.max_parts, 1))
@@ -179,6 +198,7 @@ func features() -> PackedFloat32Array:
 	f[6] = float(count_in(MELEE)) / 4.0
 	f[7] = float(count_in(RANGED)) / 4.0
 	f[8] = float(count_in(UTILITY)) / 4.0
+	_feat_cache = f
 	return f
 
 

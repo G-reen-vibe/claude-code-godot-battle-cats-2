@@ -11,8 +11,8 @@ extends RefCounted
 const SAVE_PATH := "user://neural_siege.save"
 
 static var match_time: float = 60.0
-static var money_rate: float = 16.0
-static var max_units: int = 15
+static var money_rate: float = 30.0
+static var max_units: int = 20
 static var novelty_weight: float = 2
 static var lab_lanes: int = 6
 static var speed: float = 1.0
@@ -21,7 +21,7 @@ static var continue_training: bool = false
 ## How many distinct designs each tower keeps on its workbench. This resizes the
 ## picker's observation vector and action space, so changing it invalidates a
 ## saved brain — the loader detects the mismatch and starts fresh.
-static var n_slots: int = 7
+static var n_slots: int = 10
 ## Fraction of maximum design-usage entropy the picker is pushed to maintain.
 ## Higher keeps every design in circulation; lower lets it specialise.
 static var entropy_target: float = 0.6
@@ -31,22 +31,26 @@ static var lab_weight: float = 1.0
 static var tower_hp: float = 1000.0
 static var max_parts: int = 10
 static var creature_lifetime: float = 80.0
-## Arenas running at once. The blue brain sits in all of them; each has its own
-## opponent, so blue trains against a spread of strategies instead of one.
+## Arenas running at once, which is also the size of the population: arena i
+## seats policy i on blue, and red is a shuffled pairing of the same policies,
+## so every policy plays both sides at once against two different opponents.
 static var arena_count: int = 5
-## Matches between retiring the weakest opponent. 0 disables pruning.
-static var prune_interval: int = 40
+## Matches between reshuffling which policy faces which. Low enough that nobody
+## settles into beating one specific opponent, high enough that a matchup lasts
+## long enough to teach something.
+static var pairing_interval: int = 40
+## Matches between retiring the weakest policy. 0 disables pruning.
+static var prune_interval: int = 20
 ## Chance per finished match that one design moves between two workshops. Kept
 ## low on purpose — heavy migration collapses the league into one strategy.
 static var migration_rate: float = 0.04
 
 
-## Proving-ground lanes are configured PER WORKSHOP. A league has one workshop
-## per brain (blue plus every opponent), and they all share the lab, so a fixed
-## total would divide evolution speed by the number of arenas the moment you
-## added any.
+## Proving-ground lanes are configured PER WORKSHOP. The population has one
+## workshop per policy and they all share the lab, so a fixed total would divide
+## evolution speed by the number of arenas the moment you added any.
 static func total_lab_lanes() -> int:
-	return lab_lanes * (1 + arena_count)
+	return lab_lanes * maxi(arena_count, 1)
 
 
 static func n_actions() -> int:
@@ -78,6 +82,7 @@ static func get_value(key: String) -> float:
 		"max_parts": return float(max_parts)
 		"creature_lifetime": return creature_lifetime
 		"arena_count": return float(arena_count)
+		"pairing_interval": return float(pairing_interval)
 		"prune_interval": return float(prune_interval)
 		"migration_rate": return migration_rate
 	return 0.0
@@ -98,26 +103,28 @@ static func set_value(key: String, v: float) -> void:
 		"max_parts": max_parts = int(v)
 		"creature_lifetime": creature_lifetime = v
 		"arena_count": arena_count = int(v)
+		"pairing_interval": pairing_interval = int(v)
 		"prune_interval": prune_interval = int(v)
 		"migration_rate": migration_rate = v
 
 
 static func defaults() -> void:
 	match_time = 60.0
-	money_rate = 16.0
-	max_units = 15
+	money_rate = 30.0
+	max_units = 20
 	novelty_weight = 2
 	lab_lanes = 6
 	speed = 1.0
 	continue_training = false
-	n_slots = 7
+	n_slots = 10
 	entropy_target = 0.6
 	lab_weight = 1.0
 	tower_hp = 1000.0
 	max_parts = 10
 	creature_lifetime = 80.0
 	arena_count = 5
-	prune_interval = 40
+	pairing_interval = 40
+	prune_interval = 20
 	migration_rate = 0.04
 
 
