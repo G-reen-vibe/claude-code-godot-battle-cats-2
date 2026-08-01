@@ -1,0 +1,108 @@
+[gd_scene format=3 uid="uid://b28ldysvyv26a"]
+
+[ext_resource type="Script" uid="uid://1vumulg7r1ff" path="res://scripts/game_manager.gd" id="1_manager"]
+[ext_resource type="Script" uid="uid://dnvgcb7fv446" path="res://scripts/hud.gd" id="3_hud"]
+
+[sub_resource type="SystemFont" id="MonoFont"]
+font_names = PackedStringArray("monospace", "DejaVu Sans Mono", "Liberation Mono", "Consolas", "Courier New")
+subpixel_positioning = 0
+
+[node name="Main" type="Node2D" unique_id=1935142318]
+script = ExtResource("1_manager")
+
+[node name="Camera2D" type="Camera2D" parent="." unique_id=1320250589]
+position = Vector2(1200, 300)
+zoom = Vector2(0.62, 0.62)
+
+[node name="HUD" type="CanvasLayer" parent="." unique_id=1987842235]
+
+[node name="Root" type="Control" parent="HUD" unique_id=1884776716]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+script = ExtResource("3_hud")
+
+[node name="TopBg" type="ColorRect" parent="HUD/Root" unique_id=1225380125]
+layout_mode = 0
+anchor_right = 1.0
+offset_left = 8.0
+offset_top = 4.0
+offset_right = -8.0
+offset_bottom = 46.0
+mouse_filter = 2
+color = Color(0, 0, 0, 0.45)
+
+[node name="TopBar" type="Label" parent="HUD/Root" unique_id=692730506]
+layout_mode = 0
+anchor_right = 1.0
+offset_left = 14.0
+offset_top = 6.0
+offset_right = -14.0
+offset_bottom = 46.0
+theme_override_colors/font_color = Color(0.858824, 0.905882, 1, 1)
+theme_override_fonts/font = SubResource("MonoFont")
+theme_override_font_sizes/font_size = 13
+horizontal_alignment = 1
+
+[node name="LeftBg" type="ColorRect" parent="HUD/Root" unique_id=831102735]
+layout_mode = 0
+offset_left = 8.0
+offset_top = 52.0
+offset_right = 520.0
+offset_bottom = 330.0
+mouse_filter = 2
+color = Color(0, 0, 0, 0.45)
+
+[node name="LeftPanel" type="Label" parent="HUD/Root" unique_id=933637905]
+layout_mode = 0
+offset_left = 14.0
+offset_top = 56.0
+offset_right = 520.0
+offset_bottom = 330.0
+theme_override_colors/font_color = Color(0.72549, 0.87451, 1, 1)
+theme_override_fonts/font = SubResource("MonoFont")
+theme_override_font_sizes/font_size = 12
+
+[node name="RightBg" type="ColorRect" parent="HUD/Root" unique_id=1017794261]
+layout_mode = 0
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -520.0
+offset_top = 52.0
+offset_right = -8.0
+offset_bottom = 330.0
+grow_horizontal = 0
+mouse_filter = 2
+color = Color(0, 0, 0, 0.45)
+
+[node name="RightPanel" type="Label" parent="HUD/Root" unique_id=1573333958]
+layout_mode = 0
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -514.0
+offset_top = 56.0
+offset_right = -8.0
+offset_bottom = 330.0
+grow_horizontal = 0
+theme_override_colors/font_color = Color(1, 0.815686, 0.686275, 1)
+theme_override_fonts/font = SubResource("MonoFont")
+theme_override_font_sizes/font_size = 12
+
+[node name="BottomBar" type="Label" parent="HUD/Root" unique_id=903364713]
+layout_mode = 0
+anchor_top = 1.0
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 14.0
+offset_top = -30.0
+offset_right = -14.0
+offset_bottom = -8.0
+grow_vertical = 0
+theme_override_colors/font_color = Color(0.65098, 0.678431, 0.729412, 1)
+theme_override_fonts/font = SubResource("MonoFont")
+theme_override_font_sizes/font_size = 12
+horizontal_alignment = 1

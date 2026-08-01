@@ -1,0 +1,16 @@
+res://scripts/game_const.gd
+res://scripts/hud.gd
+res://scripts/picker_agent.gd
+res://scripts/ppo.gd
+res://scripts/creature.gd
+res://scripts/creature_part.gd
+res://scripts/evolver.gd
+res://scripts/game_manager.gd
+res://scripts/genome.gd
+res://scripts/proving_ground.gd
+res://scripts/test_suite.gd
+res://scripts/tower.gd
+res://scripts/game_config.gd
+res://scripts/menu.gd
+res://main.tscn
+res://scripts/mlp.gd
